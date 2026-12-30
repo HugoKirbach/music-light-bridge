@@ -45,6 +45,13 @@ impl Rhythm {
         Self { hits: FOUR_ON_THE_FLOOR, ..*self }
     }
 
+    /// Le même tempo, avec les kicks du motif qui tombent sur un temps (un kick sur chaque temps si
+    /// aucun n'y tombe) : la lumière reste sur le tempo, jamais entre deux temps.
+    pub fn on_the_beats(&self) -> Self {
+        let hits = self.hits & FOUR_ON_THE_FLOOR;
+        Self { hits: if hits == 0 { FOUR_ON_THE_FLOOR } else { hits }, ..*self }
+    }
+
     /// Durée d'une double croche (s).
     pub fn step(&self) -> f64 {
         self.period / 4.0

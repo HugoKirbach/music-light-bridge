@@ -234,6 +234,12 @@ impl App {
                     .to_owned(),
             };
             ui.label(theme::text(note, theme::regular(12.0), LABEL));
+            ui.label(theme::text(
+                "Dans ce mode, le tempo trouvé est tenu (les ±0,1 BPM sont ignorés), les flashs tombent sur les temps \
+                 et il n'y a ni montée ni éclat blanc.",
+                theme::regular(12.0),
+                LABEL,
+            ));
         }
     }
 

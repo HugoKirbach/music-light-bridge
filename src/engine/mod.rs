@@ -216,6 +216,8 @@ struct Shared {
     dynamics: Mutex<Dynamics>,
     /// Le tempo vient d'Ableton Link : il ne se règle pas ici.
     link: bool,
+    /// Sortie du PC : tempo stable, kicks sur les temps de l'horloge, pas de montées.
+    steady: bool,
     link_peers: AtomicU64,
     flashes: AtomicU32,
     /// Le groove tient (publié par la boucle d'éclairage), et captures automatiques enregistrées.
@@ -389,6 +391,10 @@ impl Engine {
         let advance = Duration::from_millis(cfg.light_advance_ms.max(0).unsigned_abs());
 
         let mut tracker = Tracker::new(options.bpm_range);
+        // La sortie du PC joue des morceaux à tempo fixe, mixés avec plus de bruit que l'entrée des
+        // platines : le tempo y est tenu, et la lumière se cale sur lui.
+        let steady = options.audio == Backend::Output;
+        tracker.set_steady(steady);
         if let Some(bpm) = options.bpm
             && !options.link
         {
@@ -413,6 +419,7 @@ impl Engine {
             palette: Mutex::new(options.palette),
             dynamics: Mutex::new(options.dynamics),
             link: options.link,
+            steady,
             link_peers: AtomicU64::new(0),
             flashes: AtomicU32::new(0),
             grooving: AtomicBool::new(false),

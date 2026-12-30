@@ -22,6 +22,10 @@ const LATE_LIMIT: f64 = 0.25;
 /// Temps laissé au kick d'un flash anticipé, en plus de son délai d'arrivée (âge des blocs
 /// audio) : dans un mix chargé, un kick peut être détecté une vingtaine de ms après le temps.
 pub const CONFIRM_MARGIN: f64 = 0.035;
+/// Kicks attendus manqués de suite que le groove traverse sans s'éteindre : un en temps normal,
+/// deux sur le tempo stable (sortie du PC), où les flashs suivent l'horloge.
+const MISSES: u32 = 1;
+const STEADY_MISSES: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,11 +98,15 @@ pub struct FlashPlanner {
     /// En groove, un coup hors du motif (donk, note de basse, clap) ne flashe pas : la lumière ne tape
     /// que sur les kicks attendus. Hors montée seulement, où les roulements doivent flasher.
     pub hold_off_pattern: bool,
+    /// Tempo stable et sûr (sortie du PC) : en mode Kicks, les flashs ne tombent que sur les temps
+    /// de l'horloge. Un coup détecté entre deux temps ne flashe jamais ; un kick manqué de temps
+    /// en temps ne coupe pas le groove.
+    pub steady: bool,
     /// Dernier temps confirmé par un kick, et nombre de temps consécutifs confirmés.
     last_confirmed: Option<f64>,
     streak: u32,
-    /// Le dernier temps anticipé est passé sans kick, mais le groove a été gardé.
-    missed: bool,
+    /// Temps anticipés passés de suite sans kick, que le groove a traversés.
+    missed: u32,
     /// Temps dont le flash est parti en avance et dont on attend le kick.
     pending: Option<f64>,
     /// Temps anticipé dont le flash a été annulé faute de kick : s'il arrive en retard, il reflashe.
@@ -166,9 +174,10 @@ impl FlashPlanner {
             advance,
             confirm_window,
             hold_off_pattern: false,
+            steady: false,
             last_confirmed: None,
             streak: 0,
-            missed: false,
+            missed: 0,
             pending: None,
             cancelled: None,
             last_flashed: None,
@@ -223,10 +232,10 @@ impl FlashPlanner {
                 // Le trou attendu est venu : le groove le traverse en silence.
                 self.last_confirmed = Some(hit);
                 self.drops.open.get_or_insert(hit);
-            } else if self.streak >= GROOVE_STREAK && !self.missed {
-                // Un seul kick manqué en plein groove : sans doute noyé dans le mix. Le flash
-                // reste, et le coup compte comme confirmé pour garder l'anticipation.
-                self.missed = true;
+            } else if self.streak >= GROOVE_STREAK && self.missed < self.allowed_misses() {
+                // Un kick manqué en plein groove : sans doute noyé dans le mix. Le flash reste, et
+                // le coup compte comme confirmé pour garder l'anticipation.
+                self.missed += 1;
                 self.last_confirmed = Some(hit);
                 self.drops.open.get_or_insert(hit);
             } else {
@@ -264,12 +273,18 @@ impl FlashPlanner {
                     self.last_flashed = Some(hit);
                     Action::Flash { reactive: true }
                 }
+                // Tempo stable : seuls les temps de l'horloge flashent.
+                None if self.steady => Action::None,
                 // Hors du motif en plein groove : pas un kick attendu, il ne flashe pas.
                 None if self.hold_off_pattern && self.in_groove(rhythm, t) => Action::None,
                 // Kick hors du motif (roulement de montée) ou tempo encore inconnu.
                 None => Action::Flash { reactive: true },
             },
         }
+    }
+
+    fn allowed_misses(&self) -> u32 {
+        if self.steady { STEADY_MISSES } else { MISSES }
     }
 
     fn confirm(&mut self, rhythm: &Rhythm, hit: f64) {
@@ -279,7 +294,7 @@ impl FlashPlanner {
             _ => 1,
         };
         self.last_confirmed = Some(hit);
-        self.missed = false;
+        self.missed = 0;
         if self.pending.is_some_and(|pending| rhythm.same_hit(pending, hit)) {
             self.pending = None;
         }
@@ -350,7 +365,16 @@ mod tests {
         kicks: &[(f64, f64)],
         until: f64,
     ) -> (Vec<(f64, Action)>, FlashPlanner) {
-        let mut planner = FlashPlanner::new(mode, ADVANCE, CONFIRM);
+        simulate_planner(FlashPlanner::new(mode, ADVANCE, CONFIRM), rhythm, kicks, until)
+    }
+
+    /// Comme `simulate_rhythm`, avec un planificateur déjà réglé.
+    fn simulate_planner(
+        mut planner: FlashPlanner,
+        rhythm: Option<Rhythm>,
+        kicks: &[(f64, f64)],
+        until: f64,
+    ) -> (Vec<(f64, Action)>, FlashPlanner) {
         let mut arrivals: Vec<(f64, f64)> = kicks.iter().map(|&(kick, delay)| (kick + delay, kick)).collect();
         arrivals.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut arrivals = arrivals.into_iter().peekable();
@@ -376,6 +400,30 @@ mod tests {
 
     fn after(actions: &[(f64, Action)], t: f64) -> Vec<Action> {
         actions.iter().filter(|&&(at, _)| at > t).map(|&(_, action)| action).collect()
+    }
+
+    /// Tempo stable (sortie du PC) : les coups détectés entre deux temps ne flashent pas, deux kicks
+    /// manqués de suite ne coupent pas le groove, et chaque flash tombe sur un temps.
+    #[test]
+    fn steady_tempo_flashes_only_on_the_beats() {
+        let mut kicks: Vec<(f64, f64)> =
+            (1..=16).filter(|&n| n != 8 && n != 9).map(|n| (beats(n as f64), ARRIVAL)).collect();
+        // Fausses détections entre les temps : charleston, clap, note de basse.
+        kicks.extend([2.5, 5.25, 9.5, 12.75].map(|n| (beats(n), ARRIVAL)));
+        let mut planner = FlashPlanner::new(FlashMode::Kicks, ADVANCE, CONFIRM);
+        planner.steady = true;
+        let rhythm = Rhythm::on_beats(&BeatClock::new(BPM, 0.0));
+        let (actions, _) = simulate_planner(planner, rhythm, &kicks, beats(16.5));
+        assert!(!actions.iter().any(|&(_, a)| a == Action::Cancel), "{actions:?}");
+        assert_eq!(actions.len(), 16, "un flash par temps, manqués compris : {actions:?}");
+        for &(at, action) in &actions {
+            let target = if action == ANTICIPATED { at + ADVANCE } else { at - ARRIVAL };
+            let beat = (target / beats(1.0)).round();
+            assert!((target - beats(beat)).abs() < 1e-6, "flash hors temps à {at} : {action:?}");
+        }
+        // Sans le tempo stable, les fausses détections d'avant le groove flashent.
+        let (normal, _) = simulate_rhythm(rhythm, FlashMode::Kicks, &kicks, beats(16.5));
+        assert!(normal.len() > actions.len() || normal.iter().any(|&(_, a)| a == Action::Cancel), "{normal:?}");
     }
 
     #[test]
