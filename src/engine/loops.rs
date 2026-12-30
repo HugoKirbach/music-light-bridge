@@ -23,6 +23,7 @@ pub(super) fn light_loop(
     let mut planner = FlashPlanner::new(shared.mode(), advance.as_secs_f64(), CONFIRM_RANGE.1);
     let mut look = ReactiveLook::new(shared.palette());
     look.set_space(space);
+    look.set_no_builds(shared.steady);
     let mut frame: Vec<(u8, Rgb)> = channels.iter().map(|&id| (id, Rgb::OFF)).collect();
     let mut seen = features.kicks();
     let mut seen_notes = notes.count();
@@ -42,7 +43,7 @@ pub(super) fn light_loop(
         // Le kick d'un flash anticipé arrive après l'âge d'un bloc audio : on l'attend jusque-là.
         planner.confirm_window = (features.input_latency().as_secs_f64() + CONFIRM_MARGIN)
             .clamp(CONFIRM_RANGE.0, CONFIRM_RANGE.1);
-        let rhythm = shared.tracker().rhythm();
+        let rhythm = planned_rhythm(shared);
         let deadline = match planner.next_event(rhythm.as_ref(), features.seconds(Instant::now())) {
             Some(event) => next_frame.min(features.instant(event)),
             None => next_frame,
@@ -77,10 +78,13 @@ pub(super) fn light_loop(
             });
             (tracker.rhythm(), tracker.locked(features.seconds(now)), tracker.structure(features.seconds(now)), beat_time)
         };
-        let action = planner.poll(rhythm.as_ref(), features.seconds(now), kick);
+        // Sortie du PC, tempo sûr : les flashs ne tombent que sur les temps de l'horloge.
+        planner.steady = shared.steady && locked;
+        let planned = if shared.steady { rhythm.map(|r| r.on_the_beats()) } else { rhythm };
+        let action = planner.poll(planned.as_ref(), features.seconds(now), kick);
         // La détection cherche les kicks là où le motif les attend dès que le tempo est sûr, et se
         // méfie de ce qui tombe ailleurs tant que le groove tient.
-        let grooving = planner.in_groove(rhythm.as_ref(), features.seconds(now));
+        let grooving = planner.in_groove(planned.as_ref(), features.seconds(now));
         features.set_grid(Grid::of(rhythm.as_ref(), locked, grooving));
         shared.grooving.store(grooving, Ordering::Relaxed);
         look.set_grid_groove(rhythm.map(|_| grooving));
@@ -155,6 +159,13 @@ pub(super) fn light_loop(
         next_frame = now + FRAME_PERIOD;
     }
     Ok(())
+}
+
+/// Motif sur lequel le planificateur place les flashs : celui appris des kicks, ou sur la sortie
+/// du PC ses seuls coups sur les temps.
+fn planned_rhythm(shared: &Shared) -> Option<crate::rhythm::Rhythm> {
+    let rhythm = shared.tracker().rhythm();
+    if shared.steady { rhythm.map(|r| r.on_the_beats()) } else { rhythm }
 }
 
 /// Transmet la force d'attaque au suivi du tempo et réestime le tempo une fois par seconde, hors

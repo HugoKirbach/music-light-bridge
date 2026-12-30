@@ -145,6 +145,11 @@ zone pilotée et le nombre de lampes.
      elle entend tout ce que joue la carte, y compris Ableton en ASIO. Sinon, il capte ce que
      Windows joue sur la sortie (WASAPI loopback), où un logiciel en ASIO ne passe pas. La ligne
      sous l'appareil dit laquelle sera écoutée.
+     Un morceau joué par le PC garde son tempo : une fois trouvé, il est tenu (les ±0,1 BPM de
+     l'estimation sont ignorés, une vraie dérive de 0,15 BPM ou un nouveau morceau sont suivis), et
+     en flashs **Kicks** la lumière tape sur les temps de l'horloge, jamais entre deux. Un kick
+     manqué de temps en temps ne la coupe pas. Les montées ne sont pas reconnues dans ce mode : ni
+     blanchiment, ni éclat blanc au drop (le bouton Drop de la télécommande marche toujours).
 2. **Lampes.**
    - Cochez les lampes de la zone à piloter. Les autres gardent leur état pendant le live.
    - **Mettre à jour** relit la zone si elle a changé dans l'app Hue.
