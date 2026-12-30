@@ -233,6 +233,12 @@ pub async fn entertainment_areas(bridge: &BridgeCredentials) -> Result<Vec<Enter
     clip_get(bridge, "entertainment_configuration").await
 }
 
+/// État de diffusion de la zone : `active` tant qu'un flux l'anime, `inactive` sinon.
+pub async fn area_status(bridge: &BridgeCredentials, area_id: &str) -> Result<String> {
+    let areas: Vec<EntertainmentArea> = clip_get(bridge, &format!("entertainment_configuration/{area_id}")).await?;
+    areas.into_iter().next().map(|area| area.status).with_context(|| format!("zone {area_id} introuvable"))
+}
+
 pub async fn light(bridge: &BridgeCredentials, id: &str) -> Result<Light> {
     clip_get(bridge, &format!("light/{id}"))
         .await?
