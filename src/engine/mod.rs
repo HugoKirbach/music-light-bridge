@@ -295,6 +295,8 @@ struct Shared {
     dynamics: Mutex<Dynamics>,
     /// Le tempo vient d'Ableton Link : il ne se règle pas ici.
     link: bool,
+    /// Sortie du PC : tempo stable, kicks sur les temps de l'horloge, pas de montées.
+    steady: bool,
     link_peers: AtomicU64,
     /// Liaison OPUS : platine qui mène (publiée par son fil), état de la liaison, échec à
     /// l'ouverture, décalage des paquets sur le son (µs), couleurs de la trame, et ce que la boucle
@@ -519,6 +521,12 @@ impl Engine {
         let advance = Duration::from_millis(cfg.light_advance_ms.max(0).unsigned_abs());
 
         let mut tracker = Tracker::new(options.bpm_range);
+        // La sortie du PC joue des morceaux à tempo fixe, mixés avec plus de bruit que l'entrée des
+        // platines : le tempo y est tenu, et la lumière se cale sur lui. Seulement quand on écoute
+        // vraiment la sortie du PC : l'OPUS-QUAD garde ses montées, même si la sortie du PC reste
+        // choisie dans les réglages.
+        let steady = options.listen && !options.opus && options.audio == Backend::Output;
+        tracker.set_steady(steady);
         if let Some(bpm) = options.bpm
             && !options.link
             && !options.opus
@@ -546,6 +554,7 @@ impl Engine {
             palette: Mutex::new(options.palette),
             dynamics: Mutex::new(options.dynamics),
             link: options.link,
+            steady,
             link_peers: AtomicU64::new(0),
             opus: options.opus,
             opus_playing: Mutex::new(None),

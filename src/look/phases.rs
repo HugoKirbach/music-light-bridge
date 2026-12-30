@@ -157,6 +157,9 @@ pub(super) struct PhaseTracker {
     /// Phase dictée par l'OPUS : la montée en cours ne débouche pas sur un drop (elle retombe sur
     /// une phrase Down).
     pub(super) no_drop: bool,
+    /// Jamais de montée (sortie du PC, où elles sont souvent mal reconnues) : ni blanchiment, ni
+    /// éclat blanc du drop.
+    pub(super) no_builds: bool,
 }
 
 /// Ce que la phase sait des kicks : secondes depuis le dernier détecté, et si la grille de temps
@@ -232,6 +235,11 @@ impl PhaseTracker {
         }
         let mut dropped = false;
         let next = match self.phase {
+            Phase::BuildUp if self.no_builds => {
+                if grooving { Phase::Groove } else { Phase::Calm }
+            }
+            _ if self.no_builds && grooving => Phase::Groove,
+            _ if self.no_builds => Phase::Calm,
             Phase::BuildUp if confirmed => {
                 dropped = true;
                 Phase::Groove

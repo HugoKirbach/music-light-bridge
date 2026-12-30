@@ -721,6 +721,12 @@ impl ReactiveLook {
         self.guide = guide;
     }
 
+    /// Sans montées : la phase ne passe jamais en montée, donc ni blanchiment ni éclat blanc de
+    /// drop (celui de la télécommande reste).
+    pub fn set_no_builds(&mut self, on: bool) {
+        self.phases.no_builds = on;
+    }
+
     /// Avance des lampes (s), dont le drop prévu d'une montée s'allume d'autant plus tôt.
     pub fn set_drop_advance(&mut self, advance: f32) {
         self.drop_advance = advance;
@@ -1216,6 +1222,22 @@ mod tests {
         let drop = perform(&mut look, 1.0 / 60.0, |_| sound(0.9, 0.0), Some(1));
         assert_eq!(look.phase(), Phase::Groove);
         assert!(drop.r.min(drop.g).min(drop.b) > u16::MAX / 20 * 17, "{drop:?}");
+    }
+
+    /// Sans montées (sortie du PC) : le riser reste un temps creux, et le drop n'a pas d'éclat blanc.
+    #[test]
+    fn without_build_ups_a_riser_stays_calm_and_the_drop_is_not_white() {
+        let mut look = ReactiveLook::new(PALETTE);
+        look.set_no_builds(true);
+        perform(&mut look, 6.0, |_| sound(0.8, -20.0), Some(24));
+        perform(&mut look, 3.0, |_| sound(0.1, -20.0), None);
+        for _ in 0..7 {
+            perform(&mut look, 1.0, |t| sound(0.1, -20.0 + 3.3 * t), None);
+            assert_ne!(look.phase(), Phase::BuildUp);
+            assert_eq!(look.build_progress(), None);
+        }
+        let drop = perform(&mut look, 1.0 / 60.0, |_| sound(0.9, 0.0), Some(1));
+        assert!(drop.g < u16::MAX / 2, "pas d'éclat blanc : {drop:?}");
     }
 
     #[test]

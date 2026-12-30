@@ -44,6 +44,12 @@ const JUMP_CONFIRMATIONS: u32 = 4;
 /// contredit (nouveau morceau) la libère aussitôt.
 const LOCK_HOLD: f64 = 60.0;
 const OFFSET_SMOOTHING: f64 = 0.1;
+/// Tempo stable (sortie du PC : un morceau joué par un logiciel ne change pas de tempo d'un
+/// coup) : l'horloge garde son tempo tant que la moyenne des 8 dernières estimations qui le
+/// confirment (une par seconde) n'en sort pas de 0,15 BPM. Les ±0,1 BPM de l'estimation ne la font
+/// donc plus osciller, mais une vraie dérive est suivie en quelques secondes.
+const STEADY_ESTIMATES: usize = 8;
+const STEADY_DEADBAND: f64 = 0.15;
 /// Peigne : cases de 10 ms (une trame), au moins 3 s de trames, et une position qui porte
 /// 2,5 fois la moyenne (avec ses voisines) pour recaler la grille.
 const COMB_BIN: f64 = 0.01;
@@ -333,6 +339,9 @@ pub struct Tracker {
     phrase: PhraseTracker,
     /// Où tombent les kicks dans la mesure.
     pattern: PatternLearner,
+    /// Tempo stable (voir `STEADY_DEADBAND`), et dernières estimations qui confirment l'horloge.
+    steady: bool,
+    steady_estimates: VecDeque<f64>,
 }
 
 impl Tracker {
@@ -348,7 +357,16 @@ impl Tracker {
             frames: VecDeque::new(),
             phrase: PhraseTracker::default(),
             pattern: PatternLearner::default(),
+            steady: false,
+            steady_estimates: VecDeque::new(),
         }
+    }
+
+    /// Tempo stable : l'horloge ne suit plus les petites variations de l'estimation (voir
+    /// `STEADY_DEADBAND`), et une estimation isolée qui la contredit ne la libère pas.
+    pub fn set_steady(&mut self, steady: bool) {
+        self.steady = steady;
+        self.steady_estimates.clear();
     }
 
     pub fn clock(&self) -> BeatClock {
@@ -453,7 +471,11 @@ impl Tracker {
         };
         if let (Some(e), Some(period)) = (estimate, self.clock.period) {
             let agrees = (60.0 / e.bpm - period).abs() / period < TEMPO_JUMP;
-            self.locked_until = if agrees { now + LOCK_HOLD } else { f64::NEG_INFINITY };
+            if agrees {
+                self.locked_until = now + LOCK_HOLD;
+            } else if !self.steady {
+                self.locked_until = f64::NEG_INFINITY;
+            }
         }
         if let Some(estimate) = estimate {
             self.adopt(estimate);
@@ -529,6 +551,19 @@ impl Tracker {
         if (period - current).abs() / current < TEMPO_JUMP {
             // Dérive lente : on la suit en douceur, la phase reste calée par les kicks.
             self.pending_jump = None;
+            if self.steady {
+                // Tempo stable : on ne bouge que si la moyenne récente s'écarte vraiment.
+                if self.steady_estimates.len() == STEADY_ESTIMATES {
+                    self.steady_estimates.pop_front();
+                }
+                self.steady_estimates.push_back(estimate.bpm);
+                let mean = self.steady_estimates.iter().sum::<f64>() / self.steady_estimates.len() as f64;
+                if (mean - 60.0 / current).abs() >= STEADY_DEADBAND {
+                    self.clock.period = Some(60.0 / mean);
+                    self.steady_estimates.clear();
+                }
+                return;
+            }
             self.clock.period = Some(current + TEMPO_GAIN * (period - current));
             return;
         }
@@ -539,6 +574,7 @@ impl Tracker {
         };
         if confirmations >= JUMP_CONFIRMATIONS {
             self.pending_jump = None;
+            self.steady_estimates.clear();
             self.clock = BeatClock { period: Some(period), anchor: estimate.anchor };
         } else {
             self.pending_jump = Some((period, confirmations));
@@ -653,6 +689,32 @@ mod tests {
         assert!((found - 156.0).abs() < 1.0, "{found}");
         let last = *onsets.last().unwrap();
         assert!(grid_error(&tracker, last) < 0.015, "écart {}", grid_error(&tracker, last));
+    }
+
+    /// Tempo stable : l'horloge garde son tempo malgré les ±0,1 BPM de l'estimation, mais suit une
+    /// vraie dérive et un changement de morceau.
+    #[test]
+    fn a_steady_tempo_holds_still_and_still_follows_real_changes() {
+        let mut onsets = kicks(0.0, 60.0, 1.0, |_| 128.0, 0.004);
+        let switch = *onsets.last().unwrap() + 60.0 / 128.0;
+        onsets.extend(kicks(switch, 100.0, 1.0, |_| 140.0, 0.004));
+        let mut tracker = Tracker::new(DEFAULT_BPM_RANGE);
+        tracker.set_steady(true);
+        run(&mut tracker, &onsets, 0.0, 20.0);
+        let held = tracker.clock().bpm().unwrap();
+        assert!((held - 128.0).abs() < STEADY_DEADBAND, "{held}");
+        let mut seen = Vec::new();
+        let mut tick = 20.0;
+        while tick < 58.0 {
+            run(&mut tracker, &onsets, tick, tick + 1.0);
+            tick += 1.0;
+            seen.push(tracker.clock().bpm().unwrap());
+            assert!(tracker.locked(tick), "tempo sûr à {tick} s");
+        }
+        assert!(seen.iter().all(|&bpm| bpm == held), "le tempo ne bouge plus : {seen:?}");
+        run(&mut tracker, &onsets, 58.0, 100.0);
+        let later = tracker.clock().bpm().unwrap();
+        assert!((later - 140.0).abs() < 0.2, "{later}");
     }
 
     #[test]
